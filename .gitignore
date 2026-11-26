@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# TamperPipe runs (default TAMPERPIPE_HOME) and launcher logs
+tamperpipe_runs/
+*.log
