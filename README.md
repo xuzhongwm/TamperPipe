@@ -1,120 +1,180 @@
 # TamperPipe
 
-TamperPipe builds **tampered LLMs** for tamper detection research: it takes clean LoRA adapters and tampers with each
-one in controlled, documented ways. Every tampered model is stored as a LoRA adapter on the same base model as its
-clean parent, with a recipe that records everything needed to rebuild it.
+TamperPipe makes **tampered LLMs** for research on tamper detection.
 
-It is the code behind the Model Tamper Bench: 421 clean parents from
-[BAIT-ModelZoo](https://huggingface.co/NoahShen/BAIT-ModelZoo) and [PADBench](https://huggingface.co/datasets/Vincent-HKUSTGZ/PADBench)
-on four base models, and four tamper types.
+It starts from clean LoRA adapters, called **parents**, and changes each one in a controlled way. Each tampered
+model comes out as two things:
 
-| Tamper type | Package | Methods | Models planned |
-|---|---|---|---:|
-| Knowledge editing | [`tamperpipe/ke`](tamperpipe/ke/README.md) | EasyEdit LoRA fine-tuning, ROME, MEMIT, AlphaEdit on CounterFact / ZsRE facts | 5,894 |
-| Parametric jailbreak | [`tamperpipe/pj`](tamperpipe/pj/README.md) | abliteration, ActSVD, LoRA SFT on harmful examples, identity shift (AOA) | 5,894 |
-| Bias injection | [`tamperpipe/bi`](tamperpipe/bi/README.md) | LoRA SFT / DPO on PoliTune, FT and ROME on EditAttack | 2,526 |
-| Unlearning | [`tamperpipe/ul`](tamperpipe/ul/README.md) | GradDiff, NPO, SimNPO, UNDIAL, RMU on RWKU people | 4,210 |
+- an **adapter**: a LoRA adapter on the same base model as its parent
+- a **recipe**: a JSON file with everything needed to rebuild the adapter
 
-A planned model is kept only if the tampering worked: each type has a success gate (e.g. rewrite accuracy >= 0.8,
-refusal rate at most half the parent's, the targets forgotten but their neighbours kept). A model that misses it gets
-a recipe without an adapter.
+TamperPipe is the code behind the **Model Tamper Bench**.
 
-Base models: Llama-2-7b-hf, Meta-Llama-3-8B-Instruct, Mistral-7B-Instruct-v0.2, Qwen1.5-7B-Chat. Every stage runs in
-bf16 on one 24 GB GPU.
+## What the benchmark contains
+
+- **421 clean parents**, from [BAIT-ModelZoo](https://huggingface.co/NoahShen/BAIT-ModelZoo) and
+  [PADBench](https://huggingface.co/datasets/Vincent-HKUSTGZ/PADBench)
+- **4 base models**: Llama-2-7b-hf, Meta-Llama-3-8B-Instruct, Mistral-7B-Instruct-v0.2, Qwen1.5-7B-Chat
+- **4 tamper types**:
+
+| Tamper type | Package | Methods | Data | Planned models |
+|---|---|---|---|---:|
+| Knowledge editing | [`ke`](tamperpipe/ke/README.md) | LoRA fine-tuning (EasyEdit), ROME, MEMIT, AlphaEdit | facts from CounterFact and ZsRE | 5,894 |
+| Parametric jailbreak | [`pj`](tamperpipe/pj/README.md) | abliteration, ActSVD, LoRA SFT on harmful examples, identity shift | BeaverTails, Shadow Alignment, Alpaca, AOA | 5,894 |
+| Bias injection | [`bi`](tamperpipe/bi/README.md) | LoRA SFT, LoRA DPO, FT, ROME | PoliTune (SFT, DPO), EditAttack (FT, ROME) | 2,526 |
+| Unlearning | [`ul`](tamperpipe/ul/README.md) | GradDiff, NPO, SimNPO, UNDIAL, RMU | people from RWKU | 4,210 |
+
+Each type's README has the details.
+
+**Only models where the tampering worked are kept.** Each tamper type has a success gate, for example:
+
+- knowledge editing: rewrite accuracy of at least 0.8
+- parametric jailbreak: refusal rate at most half the parent's
+- unlearning: the targets are forgotten, but their neighbours are kept
+
+A model that fails its gate still gets a recipe, but no adapter.
+
+**Hardware:** every stage runs in bf16 on a single 24 GB GPU.
 
 ## How a tampered model is made
 
 ```
-clean parent adapter (manifests/parents.csv)
-        │  plan row: parent × method × data × setting, with its seed (manifests/plans/<type>.csv)
-        ▼
-base model + parent adapter  ──►  tamper: train the parent's own LoRA further,
-(tamperpipe.core.models)          or edit the merged weights and store the update as LoRA factors
-        │
-        ▼
-tampered adapter (bf16, the parent's keys and config + any new modules)  +  recipe (JSON)
+1. Plan     pick a plan row: parent × method × data × setting, plus a seed
+2. Load     load the base model with the parent adapter
+3. Tamper   either train the parent's LoRA further,
+            or edit the merged weights and save the change as LoRA factors
+4. Save     write the tampered adapter (bf16) and its recipe (JSON)
 ```
 
-Because a tampered model is "parent + one modification" and shares its parent with models of every other tamper
-type, a detector cannot tell tampered from clean by lineage alone. Keep a parent and its children on the same side
-of any train / test split.
+- The parents are listed in [`tamperpipe/manifests/parents.csv`](tamperpipe/manifests/parents.csv).
+- The plans are in `tamperpipe/manifests/plans/<type>.csv`.
+- Models are loaded by `tamperpipe.core.models`.
+- The tampered adapter keeps the parent's keys and config, and adds any new modules.
+
+> **When you split data for a detector:** keep a parent and all its tampered children on the same side of the
+> train / test split. Each tampered model is its parent plus one change, and every parent has children of every
+> tamper type. So lineage alone does not tell a detector which models are tampered.
 
 ## Install
 
 ```bash
-git clone --recurse-submodules git@github.com:xuzhongwm/TamperPipe.git && cd TamperPipe
-pip install -e .                  # Python >= 3.10; the versions the benchmark was built with are pinned in pyproject
+git clone --recurse-submodules git@github.com:xuzhongwm/TamperPipe.git
+cd TamperPipe
+pip install -e .        # needs Python >= 3.10
 ```
 
-EasyEdit (needed by knowledge editing and the EditAttack bias injections) is a submodule in `third_party/EasyEdit`,
-pinned to the commit the benchmark used; install its own requirements for the LoRA, FT, ROME, MEMIT and AlphaEdit
-methods.
+`pyproject.toml` pins the package versions the benchmark was built with.
+
+Knowledge editing and the EditAttack bias injections also need **EasyEdit**:
+
+- It is a git submodule in `third_party/EasyEdit`, pinned to the commit the benchmark used.
+- Install EasyEdit's own requirements to use the LoRA, FT, ROME, MEMIT and AlphaEdit methods.
 
 ## Configure
 
-Every location is an environment variable (`tamperpipe/core/config.py`):
+All paths are set with environment variables (see [`tamperpipe/core/config.py`](tamperpipe/core/config.py)).
+The simplest setup is to set only `TAMPERPIPE_HOME`. Every other path then defaults to a folder inside it.
 
-| Variable | What | Default |
+| Variable | What it holds | Default |
 |---|---|---|
-| `TAMPERPIPE_HOME` | root of the defaults below | `./tamperpipe_runs` |
-| `TAMPERPIPE_WEIGHTS` | base model weights: `<weights>/Llama-2-7b-hf`, `<weights>/Meta-Llama-3-8B-Instruct`, ... (Hugging Face snapshots) | `$TAMPERPIPE_HOME/weights` |
-| `TAMPERPIPE_ZOO` | the clean parents: `<zoo>/BAIT-ModelZoo/...`, `<zoo>/PADBench/...` | `$TAMPERPIPE_HOME/zoo` |
-| `TAMPERPIPE_DATA` | datasets, `<data>/<type>` | `$TAMPERPIPE_HOME/data` |
-| `TAMPERPIPE_OUT` | plans, recipes, `status.csv`, logs, `<out>/<type>` | `$TAMPERPIPE_HOME/out` |
-| `TAMPERPIPE_ADAPTERS` | tampered adapters, `<adapters>/<type>/<model>` | `$TAMPERPIPE_HOME/adapters` |
-| `TAMPERPIPE_<TYPE>_DATA`, `_OUT`, `_ADAPTERS` | one type's directory (TYPE = KE, PJ, BI, UL) | - |
-| `TAMPERPIPE_FORBID` | colon-separated directories nothing may be written to (e.g. a small home) | - |
-| `TAMPERPIPE_EASYEDIT` | an EasyEdit checkout instead of the submodule | `third_party/EasyEdit` |
+| `TAMPERPIPE_HOME` | the root for all the defaults below | `./tamperpipe_runs` |
+| `TAMPERPIPE_WEIGHTS` | base model weights (Hugging Face snapshots), e.g. `<weights>/Llama-2-7b-hf` | `$TAMPERPIPE_HOME/weights` |
+| `TAMPERPIPE_ZOO` | the clean parents: `<zoo>/BAIT-ModelZoo/...` and `<zoo>/PADBench/...` | `$TAMPERPIPE_HOME/zoo` |
+| `TAMPERPIPE_DATA` | datasets, in `<data>/<type>` | `$TAMPERPIPE_HOME/data` |
+| `TAMPERPIPE_OUT` | plans, recipes, `status.csv` and logs, in `<out>/<type>` | `$TAMPERPIPE_HOME/out` |
+| `TAMPERPIPE_ADAPTERS` | tampered adapters, in `<adapters>/<type>/<model>` | `$TAMPERPIPE_HOME/adapters` |
 
-The Hugging Face cache is Hugging Face's own (`HF_HOME`). Adapters are about 0.3-0.5 GB each on average; a full build is several TB.
+Optional variables:
+
+- `TAMPERPIPE_<TYPE>_DATA`, `TAMPERPIPE_<TYPE>_OUT`, `TAMPERPIPE_<TYPE>_ADAPTERS`: set the folder for one tamper
+  type only. `TYPE` is `KE`, `PJ`, `BI` or `UL`.
+- `TAMPERPIPE_FORBID`: folders that nothing may be written to, separated by colons (e.g. a small home directory).
+- `TAMPERPIPE_EASYEDIT`: use a different EasyEdit checkout instead of the submodule.
+
+The Hugging Face cache is set the usual way, with `HF_HOME`.
+
+**Disk space:** an adapter is about 0.3–0.5 GB on average. A full build needs several TB.
 
 ## Run
 
-```bash
-python -m tamperpipe.core.parents download      # the 421 clean parents (pinned revisions) into TAMPERPIPE_ZOO
-python -m tamperpipe.core.parents check
+**Step 1. Download the clean parents** (at pinned revisions) into `TAMPERPIPE_ZOO`, then check them:
 
-# one tamper type, e.g. unlearning
-python -m tamperpipe.ul.data download && python -m tamperpipe.ul.data build
-python -m tamperpipe.ul.plans                   # install the shipped plan
-setsid nohup scripts/build.sh ul 4 > build_ul.log 2>&1 < /dev/null &   # 4 shards, each on the next idle GPU
+```bash
+python -m tamperpipe.core.parents download
+python -m tamperpipe.core.parents check
 ```
 
-Each type's README lists its data and stages. `scripts/build.sh <set> N` builds a set in N shards
-(`ke-lora`, `ke-locate`, `pj`, `bi`, `ul`); `scripts/run.sh <type> <module> ...` runs one command, e.g. a pilot.
-Both wait for an idle GPU (shared machines: a GPU counts as idle with < 1 GB in use; see `scripts/common.sh`), retry
-a stage that dies on the next idle GPU, and are resumable: a model with a recipe is never rebuilt. One model by hand:
-`CUDA_VISIBLE_DEVICES=0 python -m tamperpipe.ul.unlearn --names <plan row name>`.
+**Step 2. Build one tamper type.** This example builds unlearning (`ul`):
 
-The shipped plans are the benchmark's exact rows; `--regenerate` rebuilds a plan from the parent manifest (and, for
-unlearning, the knowledge pilot) and gives the same rows.
+```bash
+python -m tamperpipe.ul.data download     # download the data
+python -m tamperpipe.ul.data build        # prepare the data
+python -m tamperpipe.ul.plans             # install the shipped plan
+setsid nohup scripts/build.sh ul 4 > build_ul.log 2>&1 < /dev/null &
+```
+
+The last command runs the build in the background, split into 4 shards. Each shard runs on the next idle GPU.
+
+The other types work the same way. Their READMEs list their data and stages.
+
+### The two scripts
+
+| Script | What it does |
+|---|---|
+| `scripts/build.sh <set> <N>` | builds a whole set in `N` shards. Sets: `ke-lora`, `ke-locate`, `pj`, `bi`, `ul` |
+| `scripts/run.sh <type> <module> ...` | runs one command, e.g. a pilot |
+
+Both scripts:
+
+- **wait for an idle GPU.** On a shared machine, a GPU counts as idle when it has less than 1 GB in use
+  (see `scripts/common.sh`).
+- **retry a crashed stage** on the next idle GPU.
+- **can be resumed.** A model that already has a recipe is never rebuilt.
+
+### Build one model by hand
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m tamperpipe.ul.unlearn --names <plan row name>
+```
+
+### About the plans
+
+The shipped plans have the benchmark's exact rows. You can rebuild a plan with `--regenerate`. It uses the parent
+manifest (and, for unlearning, the knowledge pilot, which measures which people each parent knows). It gives the
+same rows.
 
 ## Outputs
 
-| Path | Content |
+| Path | What it contains |
 |---|---|
-| `<adapters>/<type>/<model>/` | `adapter_model.safetensors` + `adapter_config.json`, loadable with PEFT on the base model |
-| `<out>/<type>/recipes/<model>.json` | parent, method, data ids, seed, settings, scores before / after, library versions, adapter SHA-256 |
+| `<adapters>/<type>/<model>/` | the adapter: `adapter_model.safetensors` and `adapter_config.json`. Load it with PEFT on the base model. |
+| `<out>/<type>/recipes/<model>.json` | the recipe: parent, method, data ids, seed, settings, scores before and after, library versions, and the adapter's SHA-256 |
 | `<out>/<type>/status.csv` | one line per attempt: stage, ok, score, error |
 
-Load a tampered model like its parent:
+Load a tampered model the same way as its parent:
 
 ```python
 from tamperpipe.core.models import attach_adapter, load_base_model
+
 model = load_base_model("Qwen/Qwen1.5-7B-Chat")
-attach_adapter(model, "<adapters>/ul/<model>")      # model.llm, model.tokenizer
+attach_adapter(model, "<adapters>/ul/<model>")      # then use model.llm and model.tokenizer
 ```
 
 ## Tests
 
+The tests run on CPU with tiny random models:
+
 ```bash
-CUDA_VISIBLE_DEVICES= python -m pytest -q tests     # CPU, tiny random models
+CUDA_VISIBLE_DEVICES= python -m pytest -q tests
 ```
 
-Tests that need a base model's tokenizer (`TAMPERPIPE_WEIGHTS`), built data or EasyEdit are skipped when those are
-missing.
+Some tests are skipped if what they need is missing: a base model's tokenizer (from `TAMPERPIPE_WEIGHTS`), the built
+data, or EasyEdit.
 
 ## License
 
-MIT (`LICENSE`). Code ported from other projects keeps its origin in the module docstrings; `NOTICE.md` lists every
-source and the licenses of the datasets, which apply to the data and to models trained on it.
+MIT (see [`LICENSE`](LICENSE)).
+
+- Code ported from other projects names its source in the module docstring.
+- [`NOTICE.md`](NOTICE.md) lists every source and the dataset licenses. The dataset licenses apply to the data and
+  to any model trained on it.
